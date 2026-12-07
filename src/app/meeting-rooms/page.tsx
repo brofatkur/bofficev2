@@ -14,6 +14,7 @@ import {
   ExternalLink,
   ChevronLeft,
   ChevronRight,
+  Building2,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -29,6 +30,9 @@ export default function MeetingRoomsPage() {
   const [loadingCalendar, setLoadingCalendar] = useState(false);
   const [formSchedule, setFormSchedule] = useState<any>(null);
   const [refreshKey, setRefreshKey] = useState(0);
+  const [showVenueModal, setShowVenueModal] = useState(false);
+  const [savingVenue, setSavingVenue] = useState(false);
+  const [venueForm, setVenueForm] = useState({ branchId: '', name: '', capacity: 6, facilities: 'WiFi, AC', hourlyOverageRate: 90000 });
 
   // Booking Form Modal State
   const [showModal, setShowModal] = useState(false);
@@ -55,6 +59,9 @@ export default function MeetingRoomsPage() {
       setCustomers(custRes.data || []);
       setBookings(bookRes.data || []);
       setBranches(branchRes.data || []);
+      if (branchRes.data?.length) {
+        setVenueForm((current) => ({ ...current, branchId: current.branchId || branchRes.data[0].id }));
+      }
       if (roomsRes.data?.length) {
         setForm((prev) => ({ ...prev, roomId: roomsRes.data[0].id }));
         setCalendarRoomId((current) => current || roomsRes.data[0].id);
@@ -86,6 +93,31 @@ export default function MeetingRoomsPage() {
     fetch(`/api/bookings/availability?branchId=${encodeURIComponent(room.branchId)}&roomId=${encodeURIComponent(room.id)}&date=${encodeURIComponent(form.date)}`,{cache:'no-store'}).then(r=>r.json()).then(result=>setFormSchedule(result.success?result.data.schedule:null)).catch(()=>setFormSchedule(null));
   },[showModal,form.roomId,form.date,rooms]);
   const latestStart=formSchedule?.closeTime?(()=>{const [h,m]=String(formSchedule.closeTime).split(':').map(Number),minutes=h*60+m-30;return `${String(Math.floor(minutes/60)).padStart(2,'0')}:${String(minutes%60).padStart(2,'0')}`})():'19:30';
+
+  const handleVenueSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setSavingVenue(true);
+    try {
+      const response = await fetch('/api/meeting-rooms', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...venueForm,
+          facilities: venueForm.facilities.split(',').map((item) => item.trim()).filter(Boolean),
+        }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Venue gagal disimpan.');
+      setShowVenueModal(false);
+      setNotice(`${result.data.name} berhasil ditambahkan sebagai venue booking.`);
+      setVenueForm((current) => ({ ...current, name: '', capacity: 6, facilities: 'WiFi, AC', hourlyOverageRate: 90000 }));
+      await fetchData();
+    } catch (error: any) {
+      alert(error.message || 'Venue gagal disimpan.');
+    } finally {
+      setSavingVenue(false);
+    }
+  };
 
   const handleBookingSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -239,6 +271,13 @@ export default function MeetingRoomsPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => setShowVenueModal(true)}
+            className="flex items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2.5 text-xs font-semibold text-indigo-700 transition-all hover:bg-indigo-100"
+          >
+            <Building2 className="h-4 w-4" />
+            <span>Tambah Venue</span>
+          </button>
           <Link
             href="/book"
             target="_blank"
@@ -270,6 +309,23 @@ export default function MeetingRoomsPage() {
           </button>
         </div>
       )}
+
+      <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+        <div className="flex flex-col gap-3 border-b border-slate-100 p-5 sm:flex-row sm:items-end sm:justify-between">
+          <div>
+            <p className="text-xs font-black uppercase tracking-[0.16em] text-indigo-600">Venue Booking</p>
+            <h2 className="mt-1 text-lg font-extrabold text-slate-900">Daftar meeting room dan studio</h2>
+            <p className="mt-1 text-xs text-slate-500">Setiap venue memiliki kalender booking sendiri meskipun berada di cabang yang sama.</p>
+          </div>
+          <button onClick={() => setShowVenueModal(true)} className="inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-bold text-white hover:bg-indigo-700"><Plus className="h-4 w-4" />Input venue</button>
+        </div>
+        <div className="grid gap-3 p-5 md:grid-cols-2 xl:grid-cols-3">
+          {rooms.map((room) => {
+            const branch = branches.find((item) => item.id === room.branchId);
+            return <div key={room.id} className="rounded-2xl border border-slate-200 bg-slate-50 p-4"><div className="flex items-start justify-between gap-3"><div><strong className="text-sm text-slate-900">{room.name}</strong><p className="mt-1 text-xs text-slate-500">{branch?.name || 'Cabang'} · {room.capacity} orang</p></div><span className="rounded-full bg-emerald-100 px-2.5 py-1 text-[10px] font-black text-emerald-700">Aktif</span></div></div>;
+          })}
+        </div>
+      </section>
 
       {/* Availability Calendar */}
       <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
@@ -572,6 +628,25 @@ export default function MeetingRoomsPage() {
               </div>
             </form>
           </div>
+        </div>
+      )}
+
+      {showVenueModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-sm">
+          <form onSubmit={handleVenueSubmit} className="w-full max-w-lg space-y-4 rounded-2xl bg-white p-6 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div><h3 className="text-sm font-bold text-slate-900">Tambah Venue Booking</h3><p className="mt-1 text-xs text-slate-500">Input meeting room, studio podcast, atau venue lain.</p></div>
+              <button type="button" onClick={() => setShowVenueModal(false)} className="text-slate-400 hover:text-slate-600"><X className="h-5 w-5" /></button>
+            </div>
+            <div className="grid gap-4 text-xs sm:grid-cols-2">
+              <label className="font-semibold text-slate-700 sm:col-span-2">Cabang *<select required value={venueForm.branchId} onChange={(event) => setVenueForm({ ...venueForm, branchId: event.target.value })} className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2.5">{branches.filter((branch) => branch.status === 'active').map((branch) => <option key={branch.id} value={branch.id}>{branch.name}</option>)}</select></label>
+              <label className="font-semibold text-slate-700 sm:col-span-2">Nama venue *<input required value={venueForm.name} onChange={(event) => setVenueForm({ ...venueForm, name: event.target.value })} placeholder="Contoh: Studio Podcast Diponegoro" className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2.5" /></label>
+              <label className="font-semibold text-slate-700">Kapasitas (orang) *<input required type="number" min="1" max="500" value={venueForm.capacity} onChange={(event) => setVenueForm({ ...venueForm, capacity: Number(event.target.value) })} className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2.5" /></label>
+              <label className="font-semibold text-slate-700">Tarif overage/jam *<input required type="number" min="0" step="1000" value={venueForm.hourlyOverageRate} onChange={(event) => setVenueForm({ ...venueForm, hourlyOverageRate: Number(event.target.value) })} className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2.5" /></label>
+              <label className="font-semibold text-slate-700 sm:col-span-2">Fasilitas <input value={venueForm.facilities} onChange={(event) => setVenueForm({ ...venueForm, facilities: event.target.value })} placeholder="Pisahkan dengan koma: WiFi, AC, Mikrofon" className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2.5" /><span className="mt-1 block text-[10px] font-normal text-slate-400">Pisahkan setiap fasilitas menggunakan koma.</span></label>
+            </div>
+            <div className="flex justify-end gap-2 pt-2"><button type="button" onClick={() => setShowVenueModal(false)} className="rounded-xl border border-slate-200 px-4 py-2.5 text-xs font-bold text-slate-600">Batal</button><button disabled={savingVenue} className="rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-bold text-white disabled:opacity-50">{savingVenue ? 'Menyimpan…' : 'Simpan venue'}</button></div>
+          </form>
         </div>
       )}
     </div>

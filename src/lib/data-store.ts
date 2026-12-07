@@ -153,6 +153,20 @@ export async function acceptInvitation(invitation:any,password:string){
 export async function sendAppEmail(to:string,subject:string,html:string){ const {data,error}=await getInsforge().emails.send({to,subject,html});assertOk(error);return data; }
 
 export async function getMeetingRooms(branchId?:string):Promise<MeetingRoom[]>{ let q:any=getInsforge().database.from('meeting_rooms').select().limit(MAX_ROWS); if(branchId&&branchId!=='all')q=q.eq('branch_id',branchId); const {data,error}=await q; assertOk(error); return ((data||[]) as any[]).map(fromRow<MeetingRoom>); }
+export async function addMeetingRoom(value:Omit<MeetingRoom,'id'>):Promise<MeetingRoom>{
+  const name=value.name.trim();
+  const {data:existing,error}=await getInsforge().database.from('meeting_rooms').select('id').eq('branch_id',value.branchId).ilike('name',name).maybeSingle();
+  assertOk(error);
+  if(existing)throw new Error('Venue dengan nama tersebut sudah ada di cabang yang dipilih.');
+  return insertOne<MeetingRoom>('meeting_rooms',{
+    id:makeId('mr'),
+    branchId:value.branchId,
+    name,
+    capacity:Number(value.capacity),
+    facilities:(value.facilities||[]).map(item=>String(item).trim()).filter(Boolean),
+    hourlyOverageRate:Number(value.hourlyOverageRate),
+  });
+}
 export async function getBookings(branchId?:string){ return list<MeetingBooking>('bookings',branchId); }
 export async function getBookingAvailability(roomId:string,date:string){
   // PostgreSQL DATE values are returned by InsForge as ISO timestamps. A bare

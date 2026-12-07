@@ -52,7 +52,7 @@ export default function LoginPage() {
             Kelola operasional kantor dengan lebih jelas.
           </h1>
           <p className="mt-6 max-w-xl text-lg leading-8 text-slate-600">
-            Satu ruang kerja untuk tim pusat, cabang, finance, sales, customer, reseller, dan mitra properti BOffice.
+            Satu ruang kerja untuk tim pusat, cabang, finance, sales, customer, reseller, dan mitra venue BOffice.
           </p>
           <div className="mt-10 grid max-w-xl grid-cols-2 gap-x-8 gap-y-5 border-t border-blue-100 pt-8">
             {['Data cabang terpusat', 'Invoice dan pembayaran', 'Booking ruang meeting', 'Laporan operasional'].map((item) => (

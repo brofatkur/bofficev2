@@ -16,6 +16,7 @@ const todayInBali = () => new Date().toLocaleDateString('en-CA', { timeZone: 'As
 function BookingFormInner() {
   const searchParams = useSearchParams();
   const [branches, setBranches] = useState<any[]>([]);
+  const [rooms, setRooms] = useState<any[]>([]);
   const [tenants, setTenants] = useState<any[]>([]);
   const [tenantQuery, setTenantQuery] = useState('');
   const [selectedTenant, setSelectedTenant] = useState<any | null>(null);
@@ -30,16 +31,19 @@ function BookingFormInner() {
   const [bookingType, setBookingType] = useState<'tenant' | 'general'>('tenant');
   const [duration, setDuration] = useState(60);
   const [generalOrganization, setGeneralOrganization] = useState('');
-  const [form, setForm] = useState({ name: '', phone: '', tenantId: '', branchId: '', date: todayInBali(), startTime: '', endTime: '', title: 'Rapat / Koordinasi Bisnis' });
+  const [form, setForm] = useState({ name: '', phone: '', tenantId: '', branchId: '', roomId: '', date: todayInBali(), startTime: '', endTime: '', title: 'Rapat / Koordinasi Bisnis' });
 
   useEffect(() => {
-    fetch('/api/branches').then(r => r.json())
-      .then(branchResult => {
-        const branchList = (branchResult.data || []).filter((branch: any) => branch.status === 'active');
+    Promise.all([fetch('/api/branches').then(r => r.json()), fetch('/api/meeting-rooms').then(r => r.json())])
+      .then(([branchResult, roomResult]) => {
+        const roomList = roomResult.data || [];
+        const branchList = (branchResult.data || []).filter((branch: any) => branch.status === 'active' && roomList.some((room: any) => room.branchId === branch.id));
         const requested = searchParams.get('branch');
         const selected = branchList.find((branch: any) => branch.id === requested || branch.code?.toUpperCase() === requested?.toUpperCase()) || branchList[0];
+        const selectedRoom = roomList.find((room: any) => room.branchId === selected?.id);
+        setRooms(roomList);
         setBranches(branchList);
-        setForm(current => ({ ...current, branchId: selected?.id || '', tenantId: '' }));
+        setForm(current => ({ ...current, branchId: selected?.id || '', roomId: selectedRoom?.id || '', tenantId: '' }));
       })
       .catch(() => setErrorMsg('Data booking gagal dimuat. Silakan coba lagi.'))
       .finally(() => setLoading(false));
@@ -66,29 +70,29 @@ function BookingFormInner() {
   }, [tenantQuery, bookingType, selectedTenant]);
 
   const loadAvailability = useCallback(async (resetSelection = true) => {
-    if (!form.branchId || !form.date) return;
+    if (!form.branchId || !form.roomId || !form.date) return;
     setLoadingSchedule(true); setErrorMsg(null);
     try {
-      const response = await fetch(`/api/bookings/availability?branchId=${encodeURIComponent(form.branchId)}&date=${encodeURIComponent(form.date)}`, { cache: 'no-store' });
+      const response = await fetch(`/api/bookings/availability?branchId=${encodeURIComponent(form.branchId)}&roomId=${encodeURIComponent(form.roomId)}&date=${encodeURIComponent(form.date)}`, { cache: 'no-store' });
       const result = await response.json();
       if (!result.success) throw new Error(result.error || 'Jadwal gagal dimuat.');
       setAvailability(result.data);
       if (resetSelection) setForm(current => ({ ...current, startTime: '', endTime: '' }));
     } catch (error: any) { setAvailability(null); setErrorMsg(error.message); }
     finally { setLoadingSchedule(false); }
-  }, [form.branchId, form.date]);
+  }, [form.branchId, form.roomId, form.date]);
 
   useEffect(() => { loadAvailability(); }, [loadAvailability]);
 
   useEffect(() => {
-    if (!form.branchId || !form.date || confirmedBooking) return;
+    if (!form.branchId || !form.roomId || !form.date || confirmedBooking) return;
     const refresh = () => { void loadAvailability(false); };
     const onVisibility = () => { if (document.visibilityState === 'visible') refresh(); };
     window.addEventListener('focus', refresh);
     document.addEventListener('visibilitychange', onVisibility);
     const timer = window.setInterval(refresh, 15000);
     return () => { window.removeEventListener('focus', refresh); document.removeEventListener('visibilitychange', onVisibility); window.clearInterval(timer); };
-  }, [form.branchId, form.date, confirmedBooking, loadAvailability]);
+  }, [form.branchId, form.roomId, form.date, confirmedBooking, loadAvailability]);
 
   const slots = useMemo(() => {
     if(!availability?.schedule.isOpen||!availability.schedule.openTime||!availability.schedule.closeTime)return [];
@@ -111,7 +115,7 @@ function BookingFormInner() {
     setSubmitting(true);
     try {
       const response = await fetch('/api/bookings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
-        branchId: form.branchId, roomId: availability?.room.id, customerId: bookingType === 'tenant' ? form.tenantId : undefined,
+        branchId: form.branchId, roomId: form.roomId, customerId: bookingType === 'tenant' ? form.tenantId : undefined,
         bookingType, bookerName: form.name.trim(), bookerPhone: form.phone.trim(),
         title: `${form.title.trim() || 'Penggunaan Meeting Room'} (${form.name.trim()} - ${organization})`,
         date: form.date, startTime: form.startTime, endTime: form.endTime, createdBy: 'tenant',
@@ -125,6 +129,7 @@ function BookingFormInner() {
   };
 
   const selectedBranch = branches.find(branch => branch.id === form.branchId);
+  const branchRooms = rooms.filter(room => room.branchId === form.branchId);
   return <main className="min-h-screen bg-slate-100 px-4 py-8 text-slate-900" style={{ backgroundColor: '#f1f5f9' }}>
     <div className="mx-auto w-full max-w-3xl overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl shadow-slate-300/60">
       <div className="h-2 bg-gradient-to-r from-blue-600 via-cyan-500 to-emerald-500" />
@@ -143,7 +148,8 @@ function BookingFormInner() {
           <div className="mt-5"><button type="button" onClick={() => { setConfirmedBooking(null); loadAvailability(); }} className="w-full rounded-xl bg-blue-600 px-4 py-3 font-bold text-white transition hover:bg-blue-700">Booking sesi lain</button></div>
         </section> : loading ? <div className="py-16 text-center text-sm text-slate-400">Memuat formulir booking…</div> : <form onSubmit={handleBookingSubmit} className="space-y-6">
           <section className="grid gap-4 rounded-2xl border border-slate-200 bg-slate-50 p-4 sm:grid-cols-2">
-            <label className="text-sm font-bold text-slate-700"><span className="mb-1.5 flex items-center gap-2"><MapPin className="h-4 w-4 text-blue-600" />Cabang</span><select value={form.branchId} onChange={event => setForm({ ...form, branchId: event.target.value })} className="w-full rounded-xl border border-slate-300 bg-white px-3 py-3">{branches.map(branch => <option key={branch.id} value={branch.id}>{branch.name} — {branch.code}</option>)}</select></label>
+            <label className="text-sm font-bold text-slate-700"><span className="mb-1.5 flex items-center gap-2"><MapPin className="h-4 w-4 text-blue-600" />Cabang</span><select value={form.branchId} onChange={event => { const branchId = event.target.value; const room = rooms.find(item => item.branchId === branchId); setForm({ ...form, branchId, roomId: room?.id || '', startTime: '', endTime: '' }); }} className="w-full rounded-xl border border-slate-300 bg-white px-3 py-3">{branches.map(branch => <option key={branch.id} value={branch.id}>{branch.name} — {branch.code}</option>)}</select></label>
+            <label className="text-sm font-bold text-slate-700"><span className="mb-1.5 flex items-center gap-2"><Building2 className="h-4 w-4 text-indigo-600" />Venue</span><select required value={form.roomId} onChange={event => setForm({ ...form, roomId: event.target.value, startTime: '', endTime: '' })} className="w-full rounded-xl border border-slate-300 bg-white px-3 py-3">{branchRooms.map(room => <option key={room.id} value={room.id}>{room.name} — {room.capacity} orang</option>)}</select></label>
             <label className="text-sm font-bold text-slate-700"><span className="mb-1.5 flex items-center gap-2"><CalendarDays className="h-4 w-4 text-blue-600" />Tanggal</span><input type="date" min={todayInBali()} required value={form.date} onChange={event => setForm({ ...form, date: event.target.value })} className="w-full rounded-xl border border-slate-300 bg-white px-3 py-3" /></label>
             {selectedBranch && <p className="sm:col-span-2 text-xs text-slate-500">📍 {selectedBranch.address}</p>}
           </section>
