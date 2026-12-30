@@ -102,6 +102,11 @@ export async function getStaffUsers(){ const {data,error}=await getInsforge().da
 export async function updateStaffUser(userId:string,updates:Record<string,any>){ const {data,error}=await getInsforge().database.from('user_roles').update(toRow({...updates,updatedAt:new Date().toISOString()})).eq('user_id',userId).select().maybeSingle();assertOk(error);return data?fromRow<any>(data as any):null; }
 
 export async function getCustomers(branchId?:string){ return list<Customer>('customers',branchId); }
+export async function getCustomerById(id: string) {
+  const { data, error } = await getInsforge().database.from('customers').select().eq('id', id).maybeSingle();
+  assertOk(error);
+  return data ? fromRow<Customer>(data) : null;
+}
 export async function searchActiveTenants(query:string){
   const words=query.trim().split(/\s+/).filter(Boolean).slice(0,5);
   if(words.length<2)return [];
@@ -191,6 +196,11 @@ export async function addBooking(value:Omit<MeetingBooking,'id'|'createdAt'|'sta
 }
 export async function cancelBooking(id:string){ return Boolean(await updateOne('bookings',id,{status:'cancelled'})); }
 export async function getContracts(branchId?:string){ return list<Contract>('contracts',branchId); }
+export async function getContractById(id: string) {
+  const { data, error } = await getInsforge().database.from('contracts').select().eq('id', id).maybeSingle();
+  assertOk(error);
+  return data ? fromRow<Contract>(data) : null;
+}
 export async function addContract(value:Omit<Contract,'id'|'createdAt'>){ return insertOne<Contract>('contracts',{...value,id:makeId('ctr')}); }
 export async function updateContract(id:string,updates:Partial<Contract>){ return updateOne<Contract>('contracts',id,updates); }
 

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { AppSettings, WhatsAppLog } from './types';
 import { getSettings, addWhatsAppLog } from './data-store';
 
@@ -5,6 +6,8 @@ export interface SendWAMessageParams {
   to: string;
   message: string;
   messageType?: WhatsAppLog['messageType'];
+  template?: { name: string; language: string; parameters: string[] };
+  idempotencyKey?: string;
 }
 
 export function formatPhoneNumber(phone: string): string {
@@ -21,6 +24,8 @@ export async function sendWhatsAppMessage({
   to,
   message,
   messageType = 'custom',
+  template,
+  idempotencyKey,
 }: SendWAMessageParams): Promise<{ success: boolean; log: WhatsAppLog; response?: any; error?: string }> {
   const settings: AppSettings = await getSettings();
   const formattedPhone = formatPhoneNumber(to);
@@ -42,7 +47,7 @@ export async function sendWhatsAppMessage({
     };
     await addWhatsAppLog(simulatedLog);
     return {
-      success: true,
+      success: !template,
       log: simulatedLog,
       error: 'Simulasi Pengiriman (API Key/Phone Number ID KirimDev belum diisi di Pengaturan)',
     };
@@ -55,12 +60,20 @@ export async function sendWhatsAppMessage({
       headers: {
         'Authorization': `Bearer ${apiKey}`,
         'Content-Type': 'application/json',
+        ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}),
       },
+      signal: AbortSignal.timeout(20000),
       body: JSON.stringify({
         messaging_product: 'whatsapp',
         to: formattedPhone,
-        type: 'text',
-        text: { body: message },
+        ...(template ? {
+          type: 'template',
+          template: {
+            name: template.name,
+            language: { code: template.language },
+            components: [{ type: 'body', parameters: template.parameters.map((text) => ({ type: 'text', text })) }],
+          },
+        } : { type: 'text', text: { body: message } }),
       }),
     });
 
@@ -69,7 +82,7 @@ export async function sendWhatsAppMessage({
     if (!res.ok) {
       const errorMsg = data?.error?.message || data?.message || 'Gagal mengirim pesan via KirimDev API';
       const failedLog: WhatsAppLog = {
-        id: 'wa_' + Date.now(),
+        id: 'wa_' + randomUUID(),
         recipient: formattedPhone,
         messageType,
         content: message,
@@ -82,19 +95,20 @@ export async function sendWhatsAppMessage({
     }
 
     const successLog: WhatsAppLog = {
-      id: 'wa_' + Date.now(),
+      id: 'wa_' + randomUUID(),
       recipient: formattedPhone,
       messageType,
       content: message,
       status: 'sent',
       sentAt: new Date().toISOString(),
     };
-    await addWhatsAppLog(successLog);
+    // Provider acceptance remains valid if writing the audit log fails.
+    await addWhatsAppLog(successLog).catch(() => console.error('Gagal menyimpan log WhatsApp yang diterima provider.'));
 
     return { success: true, log: successLog, response: data };
   } catch (err: any) {
     const errorLog: WhatsAppLog = {
-      id: 'wa_' + Date.now(),
+      id: 'wa_' + randomUUID(),
       recipient: formattedPhone,
       messageType,
       content: message,

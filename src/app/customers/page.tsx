@@ -4,7 +4,6 @@ import { useState, useEffect } from 'react';
 import {
   Users,
   Plus,
-  Send,
   Building2,
   CheckCircle2,
   AlertTriangle,
@@ -25,10 +24,12 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { csvEscape, parseCsv, type CsvRow } from '@/lib/csv';
+import { baliDate, canRemindContract, expiryRange, type ExpiryPeriod, type ReminderChannel } from '@/lib/contract-expiry';
+import type { Contract, Customer } from '@/lib/types';
 
 export default function CustomersPage() {
   const [customers, setCustomers] = useState<any[]>([]);
-  const [contracts, setContracts] = useState<any[]>([]);
+  const [contracts, setContracts] = useState<Contract[]>([]);
   const [branches, setBranches] = useState<any[]>([]);
   const [offices, setOffices] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -38,7 +39,12 @@ export default function CustomersPage() {
   const [selectedStatus, setSelectedStatus] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
 
-  const [sendingWaId, setSendingWaId] = useState<string | null>(null);
+  const [expiryPeriod, setExpiryPeriod] = useState<ExpiryPeriod>('all');
+  const [expiryFrom, setExpiryFrom] = useState('');
+  const [expiryTo, setExpiryTo] = useState('');
+  const [sendingReminder, setSendingReminder] = useState<{ id: string; channel: ReminderChannel } | null>(null);
+  const [reminderResults, setReminderResults] = useState<Record<string, { success: boolean; message: string }>>({});
+  const [dataError, setDataError] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [showImportModal, setShowImportModal] = useState(false);
   const [importRows, setImportRows] = useState<CsvRow[]>([]);
@@ -84,6 +90,8 @@ export default function CustomersPage() {
         fetch('/api/branches').then((r) => r.json()),
         fetch('/api/offices').then((r) => r.json()),
       ]);
+      if (!cRes.success || !ctrRes.success) throw new Error('Data customer atau kontrak gagal dimuat.');
+      setDataError(false);
       setCustomers(cRes.data || []);
       setContracts(ctrRes.data || []);
       setBranches(bRes.data || []);
@@ -96,6 +104,7 @@ export default function CustomersPage() {
         setForm((prev) => ({ ...prev, officeId: oRes.data[0].id }));
       }
     } catch (err) {
+      setDataError(true);
       console.error(err);
     } finally {
       setLoading(false);
@@ -175,49 +184,33 @@ export default function CustomersPage() {
     }
   };
 
-  const handleSendWaReminder = async (contract: any, customer: any) => {
-    setSendingWaId(contract.id);
-    setNotice(null);
-    try {
-      const branch = branches.find((b) => b.id === contract.branchId);
-      const message =
-        `*PENGINGAT PERPANJANGAN KONTRAK SEWA — BOffice*\n\n` +
-        `Yth. Bapak/Ibu ${customer.picName} (${customer.companyName}),\n` +
-        `Kami menginformasikan bahwa kontrak sewa layanan Anda di *BOffice ${branch?.name || ''}* akan berakhir pada tanggal *${contract.endDate}*.\n\n` +
-        `Mohon konfirmasi perpanjangan sewa Anda agar hak operasional, legalitas domisili, dan kuota Meeting Room ${Number(customer.meetingRoomMonthlyFreeHours??8)} jam/bulan tetap aktif tanpa jeda.\n\n` +
-        `Terima kasih! 🙏\nTim BOffice Indonesia`;
+  const handleSendReminder = async (contract: Contract, customer: Customer, channel: ReminderChannel) => {
+    const recipient = channel === 'email' ? customer.email : customer.phone;
+    const label = channel === 'email' ? 'Email' : 'WhatsApp';
+    if (!window.confirm(`Kirim pengingat kontrak ${contract.contractNumber} melalui ${label} ke ${recipient}?`)) return;
 
-      const res = await fetch('/api/whatsapp/send', {
+    setSendingReminder({ id: contract.id, channel });
+    const resultKey = `${contract.id}:${channel}`;
+    try {
+      const res = await fetch('/api/contracts/reminders', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          to: customer.phone,
-          message,
-          messageType: 'contract_renewal',
-        }),
+        body: JSON.stringify({ contractId: contract.id, channel }),
       });
 
       const data = await res.json();
-      if (data.success) {
-        setNotice(`Pesan Pengingat Perpanjangan WhatsApp berhasil dikirim ke ${customer.companyName}!`);
-        await fetch('/api/contracts', {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            id: contract.id,
-            status: 'expiring_soon',
-            lastWaReminderSentAt: new Date().toISOString(),
-          }),
-        });
-        fetchData();
-      } else {
-        setNotice(`Gagal: ${data.error}`);
-      }
-    } catch (err: any) {
-      setNotice(`Error: ${err.message}`);
+      const success = res.ok && data.success === true;
+      setReminderResults((current) => ({
+        ...current,
+        [resultKey]: { success, message: success ? data.message : data.error || 'Pengingat gagal diproses.' },
+      }));
+    } catch {
+      setReminderResults((current) => ({
+        ...current,
+        [resultKey]: { success: false, message: 'Status pengiriman belum dapat dipastikan. Periksa sebelum mencoba lagi.' },
+      }));
     } finally {
-      setSendingWaId(null);
-      setTimeout(() => setNotice(null), 5000);
+      setSendingReminder(null);
     }
   };
 
@@ -272,14 +265,31 @@ export default function CustomersPage() {
     }
   };
 
+  const today = baliDate();
+  const range = expiryRange(expiryPeriod, expiryFrom, expiryTo, today);
+  const invalidRange = Boolean(range && (!range.from || !range.to || range.from > range.to));
+  const contractsByCustomer = new Map<string, Contract[]>();
+  for (const contract of contracts) {
+    if (range && (invalidRange || contract.status === 'terminated' || !contract.endDate
+      || (selectedBranch !== 'all' && contract.branchId !== selectedBranch)
+      || contract.endDate < range.from || contract.endDate > range.to
+      || (expiryPeriod !== 'custom' && !canRemindContract(contract, today)))) continue;
+    const list = contractsByCustomer.get(contract.customerId) ?? [];
+    list.push(contract);
+    contractsByCustomer.set(contract.customerId, list);
+  }
+  if (range) {
+    for (const list of contractsByCustomer.values()) list.sort((a, b) => a.endDate.localeCompare(b.endDate));
+  }
+
   const filteredCustomers = customers.filter((c) => {
-    const matchesBranch = selectedBranch === 'all' || c.branchId === selectedBranch;
+    const matchesBranch = Boolean(range) || selectedBranch === 'all' || c.branchId === selectedBranch;
     const matchesStatus = selectedStatus === 'all' || c.status === selectedStatus;
     const matchesSearch =
       c.companyName.toLowerCase().includes(searchQuery.toLowerCase()) ||
       c.picName.toLowerCase().includes(searchQuery.toLowerCase()) ||
       c.phone.includes(searchQuery);
-    return matchesBranch && matchesStatus && matchesSearch;
+    return matchesBranch && matchesStatus && matchesSearch && (!range || contractsByCustomer.has(c.id));
   });
 
   return (
@@ -369,9 +379,48 @@ export default function CustomersPage() {
         </div>
       </div>
 
+      <div className="flex flex-wrap items-end gap-3 rounded-2xl border border-slate-200 bg-white p-4 text-xs shadow-sm">
+        <label className="flex flex-col gap-1 font-semibold text-slate-700">
+          Tanggal akhir kontrak
+          <select value={expiryPeriod} onChange={(e) => setExpiryPeriod(e.target.value as ExpiryPeriod)}
+            className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
+            <option value="all">Semua periode</option>
+            <option value="this_month">Akan habis bulan ini</option>
+            <option value="next_month">Akan habis bulan depan</option>
+            <option value="custom">Periode tertentu</option>
+          </select>
+        </label>
+        {expiryPeriod === 'custom' && (
+          <>
+            <label className="flex flex-col gap-1 font-semibold text-slate-700">
+              Dari tanggal
+              <input type="date" value={expiryFrom} max={expiryTo || undefined} onChange={(e) => setExpiryFrom(e.target.value)}
+                className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2" />
+            </label>
+            <label className="flex flex-col gap-1 font-semibold text-slate-700">
+              Sampai tanggal
+              <input type="date" value={expiryTo} min={expiryFrom || undefined} onChange={(e) => setExpiryTo(e.target.value)}
+                className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2" />
+            </label>
+          </>
+        )}
+        {range && !invalidRange && !dataError && !loading && (
+          <p role="status" className="py-2 text-slate-600">
+            {filteredCustomers.reduce((total, customer) => total + (contractsByCustomer.get(customer.id)?.length ?? 0), 0)} kontrak
+            {' · '}{filteredCustomers.length} customer
+          </p>
+        )}
+      </div>
+
       {/* Tenant Cards Grid */}
       {loading ? (
         <div className="py-12 text-center text-slate-400 text-xs">Memuat data penyewa...</div>
+      ) : dataError ? (
+        <div role="alert" className="rounded-2xl border border-amber-200 bg-amber-50 p-6 text-sm text-amber-900">
+          Data customer atau kontrak gagal dimuat. <button onClick={fetchData} className="font-semibold underline">Muat ulang</button>
+        </div>
+      ) : invalidRange ? (
+        <p className="p-6 text-center text-sm text-slate-600">Pilih tanggal awal dan akhir periode yang valid.</p>
       ) : filteredCustomers.length === 0 ? (
         <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center text-slate-400 text-xs">
           Tidak ada data tenant yang sesuai dengan filter.
@@ -379,7 +428,7 @@ export default function CustomersPage() {
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           {filteredCustomers.map((customer) => {
-            const customerContracts = contracts.filter((c) => c.customerId === customer.id);
+            const customerContracts = contractsByCustomer.get(customer.id) ?? [];
             const branch = branches.find((b) => b.id === customer.branchId);
             const isPendingVerification = customer.status === 'calon_tenant';
 
@@ -462,10 +511,14 @@ export default function CustomersPage() {
                   </div>
 
                   {customerContracts.length === 0 ? (
-                    <div className="text-xs text-slate-400 italic">Belum ada kontrak sewa aktif diterbitkan.</div>
+                    <div className="text-xs text-slate-400 italic">Belum ada kontrak sewa tercatat untuk customer ini.</div>
                   ) : (
                     customerContracts.map((contract) => {
-                      const isExpiring = contract.status === 'expiring_soon';
+                      const canRemind = canRemindContract(contract, today);
+                      const isExpiring = canRemind && (Boolean(range) || contract.status === 'expiring_soon');
+                      const contractBranch = branches.find((item) => item.id === contract.branchId);
+                      const statusLabel = contract.status === 'terminated' ? 'Diakhiri'
+                        : !canRemind ? 'Berakhir' : isExpiring ? 'Akan berakhir' : 'Aktif';
                       return (
                         <div
                           key={contract.id}
@@ -474,13 +527,18 @@ export default function CustomersPage() {
                           }`}
                         >
                           <div className="flex items-center justify-between text-xs">
-                            <span className="font-bold text-slate-900">{contract.contractNumber}</span>
+                            <span className="font-bold text-slate-900">
+                              {contract.contractNumber}
+                              {contractBranch && contract.branchId !== customer.branchId && (
+                                <span className="block font-normal text-slate-500">{contractBranch.name}</span>
+                              )}
+                            </span>
                             <span
                               className={`text-[10px] font-bold px-2 py-0.5 rounded ${
-                                isExpiring ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'
+                                isExpiring ? 'bg-amber-100 text-amber-800' : canRemind ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-700'
                               }`}
                             >
-                              {isExpiring ? '⚠️ Akan Berakhir' : 'Aktif'}
+                              {statusLabel}
                             </span>
                           </div>
 
@@ -493,20 +551,31 @@ export default function CustomersPage() {
                             </span>
                           </div>
 
-                          <div className="pt-1 flex justify-end">
-                            <button
-                              onClick={() => handleSendWaReminder(contract, customer)}
-                              disabled={sendingWaId === contract.id}
-                              className="bg-emerald-600 hover:bg-emerald-700 text-white font-semibold px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 shadow-sm text-[11px] disabled:opacity-50"
-                            >
-                              {sendingWaId === contract.id ? (
-                                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                              ) : (
-                                <Send className="w-3.5 h-3.5" />
-                              )}
-                              <span>Kirim Remind WA H-30/H-14/H-1</span>
-                            </button>
-                          </div>
+                          {canRemind && (
+                            <div className="flex flex-wrap justify-end gap-2 pt-1">
+                              {(['email', 'whatsapp'] as const).map((channel) => {
+                                const Icon = channel === 'email' ? Mail : Phone;
+                                const label = channel === 'email' ? 'Email' : 'WhatsApp';
+                                const contact = channel === 'email' ? customer.email : customer.phone;
+                                const result = reminderResults[`${contract.id}:${channel}`];
+                                return (
+                                  <button key={channel} type="button"
+                                    onClick={() => handleSendReminder(contract, customer, channel)}
+                                    disabled={!contact?.trim() || Boolean(sendingReminder) || result?.success}
+                                    title={contact?.trim() ? contact : `${label} customer belum diisi`}
+                                    className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-blue-800 hover:bg-blue-50 disabled:opacity-50">
+                                    {sendingReminder?.id === contract.id && sendingReminder.channel === channel
+                                      ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Icon className="h-3.5 w-3.5" />}
+                                    Ingatkan via {label}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                          {(['email', 'whatsapp'] as const).map((channel) => {
+                            const result = reminderResults[`${contract.id}:${channel}`];
+                            return result && <p key={channel} role="status" className={`text-xs ${result.success ? 'text-emerald-700' : 'text-rose-700'}`}>{result.message}</p>;
+                          })}
                         </div>
                       );
                     })

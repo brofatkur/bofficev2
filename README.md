@@ -46,3 +46,10 @@ Aplikasi web manajemen penyewaan kantor fisik (bulanan & tahunan), virtual offic
    npm run build
    npm run start
    ```
+
+## Pengingat kontrak customer
+
+Di **Manajemen Customer**, pilih tanggal akhir kontrak untuk memfilter bulan ini, bulan depan, atau periode tertentu (WITA). Staf bisa mengirim pengingat per kontrak ke email atau WhatsApp yang tercatat, setelah mengonfirmasi penerima.
+
+- **Email:** Isi `SMTP_HOST`, `SMTP_PORT`, dan `SMTP_FROM` pada environment aplikasi. Tambahkan `SMTP_USER` dan `SMTP_PASSWORD` jika server SMTP memerlukan login. Port 465 menggunakan TLS langsung dan port 587 menggunakan STARTTLS.
+- **WhatsApp:** Isi API key dan Phone Number ID di **Pengaturan**. Buat template utility berbahasa Indonesia di KirimDev dan tunggu persetujuan. Set `KIRIMDEV_CONTRACT_TEMPLATE` dengan nama template tersebut. Isi template dengan tiga parameter body berurutan, misalnya: “Halo tim {{1}}. Kontrak BOffice nomor {{2}} berakhir pada {{3}}. Silakan hubungi tim BOffice untuk informasi perpanjangan. Terima kasih.”
